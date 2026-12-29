@@ -1,0 +1,59 @@
+using System.Text.Json;
+
+namespace ModeConsole;
+
+/// What the player chose in this app, and what it learned about each game.
+public sealed class Settings
+{
+    public List<Game> Games { get; set; } = new();
+    public Dictionary<string, Tuning> Tunings { get; set; } = new();
+    public List<string> Suspend { get; set; } = new();
+    public bool ChangeGame { get; set; } = true;
+    public bool ChangeWindows { get; set; } = true;
+
+    public static string Folder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ModeConsole");
+
+    private static string FilePath => Path.Combine(Folder, "options.json");
+
+    public static Settings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+        }
+        catch (JsonException) { }
+        return new Settings();
+    }
+
+    public void Save() => AtomicFile.Write(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+
+    /// The games found on this PC, with the player's own additions and choices on top.
+    public List<Game> AllGames()
+    {
+        var found = ModeConsole.Games.Detect(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        foreach (var saved in Games)
+        {
+            var index = found.FindIndex(g => g.Name == saved.Name);
+            if (index < 0) found.Add(saved);
+            else
+            {
+                if (saved.Exe.Length > 0) found[index].Exe = saved.Exe;
+                if (saved.SettingsFile.Length > 0) found[index].SettingsFile = saved.SettingsFile;
+            }
+        }
+        return found;
+    }
+
+    public void Remember(Game game)
+    {
+        Games.RemoveAll(g => g.Name == game.Name);
+        Games.Add(game);
+        Save();
+    }
+
+    public Tuning TuningOf(Game game) => Tunings.GetValueOrDefault(game.Name) ?? new Tuning();
+}
