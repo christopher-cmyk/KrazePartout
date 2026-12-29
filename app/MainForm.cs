@@ -352,6 +352,11 @@ public sealed class MainForm : Form
     {
         using var dialog = new OpenFileDialog { Title = "Programme du jeu", Filter = "Programmes (*.exe)|*.exe" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (Runner.IsGameProgram(dialog.FileName))
+        {
+            RememberGameProgram(dialog.FileName);
+            return;
+        }
         var game = new Game
         {
             Name = Path.GetFileNameWithoutExtension(dialog.FileName),
@@ -367,18 +372,24 @@ public sealed class MainForm : Form
         using var dialog = new OpenFileDialog { Title = $"Programme de {SelectedGame.Name}", Filter = "Programmes (*.exe)|*.exe" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         var game = SelectedGame;
-        if (Runner.IsPort(game) && Path.GetFileName(dialog.FileName).Equals(Runner.GameProgram, StringComparison.OrdinalIgnoreCase))
+        if (Runner.IsGameProgram(dialog.FileName))
         {
-            _settings.GameExe = dialog.FileName;
-            _settings.Save();
+            RememberGameProgram(dialog.FileName);
+            return;
         }
-        else
-        {
-            game.Exe = dialog.FileName;
-            _settings.Remember(game);
-        }
+        game.Exe = dialog.FileName;
+        _settings.Remember(game);
         LoadGames(game.Name);
         UpdateWatched();
+    }
+
+    private void RememberGameProgram(string path)
+    {
+        _settings.GameExe = path;
+        _settings.Save();
+        LoadGames((_games.SelectedItem as Game)?.Name);
+        UpdateWatched();
+        ShowStatus("C'est le jeu lui-même : il passe par Darner ou Vodka. Choisissez GTA VI dans la liste, puis « Appliquer et jouer ».");
     }
 
     private void ChooseSettingsFile()

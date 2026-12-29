@@ -41,6 +41,10 @@ public static class Runner
 {
     public const string GameProgram = "game_scarlett_master.exe";
 
+    /// Windows cannot open the console's program by itself (it asks for xmem.dll): it is never what gets started.
+    public static bool IsGameProgram(string path) =>
+        Path.GetFileName(path).Equals(GameProgram, StringComparison.OrdinalIgnoreCase);
+
     public static bool IsPort(Game game) => game.Kind is GameKind.Vodka or GameKind.Darner;
 
     public static string? Find(Game game, string? gameExe, LauncherPaths launcher)
@@ -53,7 +57,7 @@ public static class Runner
             if (folder.Length > 0) candidates.Add(Path.Combine(folder, name));
             if (Path.GetDirectoryName(gameExe) is { Length: > 0 } beside) candidates.Add(Path.Combine(beside, name));
         }
-        return candidates.FirstOrDefault(File.Exists);
+        return candidates.FirstOrDefault(c => File.Exists(c) && !IsGameProgram(c));
     }
 
     /// American Launcher keeps Vodka Continued's saves and settings beside it; the profile must go there.

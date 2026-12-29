@@ -79,6 +79,8 @@ public sealed class FpsRecorder
             Arguments = $"{names} --output_file \"{output}\" --session_name ModeConsole --stop_existing_session " +
                         "--terminate_on_proc_exit --no_console_stats",
             UseShellExecute = true,
+            // Not the folder this app runs from: a launcher could not replace it while PresentMon is open.
+            WorkingDirectory = folder,
             Verb = "runas",
             WindowStyle = ProcessWindowStyle.Hidden,
         };

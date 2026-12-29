@@ -237,6 +237,31 @@ public sealed class Tests : IDisposable
     }
 
     [Fact]
+    public void The_console_program_is_never_started_by_itself()
+    {
+        var game = Write(@"g\game_scarlett_master.exe", "");
+        var darner = Write(@"g\darner.exe", "");
+        var launcher = new LauncherPaths("", "", _folder);
+        // What an earlier version saved when the player picked the game with "Programme…" or "Ajouter…".
+        var settings = new Settings
+        {
+            Games =
+            {
+                new Game { Name = "GTA VI (Darner)", Kind = GameKind.Darner, Exe = game },
+                new Game { Name = "game_scarlett_master", Kind = GameKind.Other, Exe = game },
+            },
+        };
+
+        Assert.Equal(darner, Runner.Find(settings.Games[0], game, launcher));
+        Assert.Null(Runner.Find(settings.Games[1], game, launcher));
+
+        settings.Repair();
+
+        Assert.Equal(game, settings.GameExe);
+        Assert.Equal("", Assert.Single(settings.Games).Exe);
+    }
+
+    [Fact]
     public void Vodka_from_American_Launcher_keeps_its_saves_beside_it()
     {
         var folder = Path.Combine(_folder, "vodka");

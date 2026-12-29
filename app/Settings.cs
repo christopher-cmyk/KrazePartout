@@ -24,10 +24,26 @@ public sealed class Settings
         try
         {
             if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+            {
+                var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+                settings.Repair();
+                return settings;
+            }
         }
         catch (JsonException) { }
         return new Settings();
+    }
+
+    /// Earlier versions let GTA VI's program be chosen as the program to start. Remember it as the game instead.
+    public void Repair()
+    {
+        foreach (var game in Games.Where(g => Runner.IsGameProgram(g.Exe)))
+        {
+            if (GameExe.Length == 0) GameExe = game.Exe;
+            game.Exe = "";
+        }
+        // An entry added for that program alone has nothing left to start.
+        Games.RemoveAll(g => g.Kind == GameKind.Other && g.Exe.Length == 0);
     }
 
     public void Save() => AtomicFile.Write(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
