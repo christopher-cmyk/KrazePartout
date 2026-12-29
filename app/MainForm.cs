@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.Win32;
 
 namespace ModeConsole;
@@ -20,6 +21,8 @@ public sealed class MainForm : Form
     private readonly CheckBox _changeWindows = new() { Text = "Optimiser Windows (alimentation, mode Jeu, priorité)", AutoSize = true };
     private readonly CheckedListBox _apps = new() { CheckOnClick = true, Width = 340, Height = 100, IntegralHeight = false };
     private readonly CheckBox _autoStart = new() { Text = "Démarrer avec Windows", AutoSize = true };
+    private readonly CheckBox _measureFps = new() { Text = "Mesurer les FPS (Windows demande une autorisation)", AutoSize = true };
+    private FpsRecorder? _recorder;
     private readonly Label _status = new() { AutoSize = true, MaximumSize = new Size(900, 0) };
 
     private readonly NotifyIcon _tray = new() { Icon = SystemIcons.Shield, Text = "Mode Console", Visible = true };
@@ -30,8 +33,14 @@ public sealed class MainForm : Form
     private bool _running;
     private bool _quitting;
 
-    public MainForm(bool startHidden)
+    private readonly LauncherPaths _launcher = LauncherPaths.Read(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+    private LaunchRequest? _request;
+    private Process? _child;
+
+    public MainForm(bool startHidden, LaunchRequest? request)
     {
+        _request = request;
         _suspender.Resume();
 
         Text = "Mode Console";
@@ -50,6 +59,8 @@ public sealed class MainForm : Form
 
         _changeGame.Checked = _settings.ChangeGame;
         _changeWindows.Checked = _settings.ChangeWindows;
+        _measureFps.Checked = _settings.MeasureFps;
+        _measureFps.CheckedChanged += (_, _) => { _settings.MeasureFps = _measureFps.Checked; _settings.Save(); };
         _changeGame.CheckedChanged += (_, _) => { _settings.ChangeGame = _changeGame.Checked; _settings.Save(); };
         _changeWindows.CheckedChanged += (_, _) => { _settings.ChangeWindows = _changeWindows.Checked; _settings.Save(); };
 
@@ -107,14 +118,17 @@ public sealed class MainForm : Form
         left.Controls.Add(Title("Options"));
         left.Controls.Add(_changeGame);
         left.Controls.Add(_changeWindows);
+        left.Controls.Add(_measureFps);
         left.Controls.Add(new Label { AutoSize = true, Text = "Mettre en pause pendant le jeu (à vos risques) :" });
         left.Controls.Add(_apps);
         left.Controls.Add(_autoStart);
 
-        var apply = Button("Appliquer", ApplyProfile);
+        var play = Button("▶ Appliquer et jouer", Play);
+        var apply = Button("Appliquer", () => ApplyProfile());
         var reset = Button("Défaut (remettre à zéro)", Reset);
         var forget = Button("Oublier les mesures", Forget);
-        apply.Font = reset.Font = new Font(Font, FontStyle.Bold);
+        play.Font = apply.Font = reset.Font = new Font(Font, FontStyle.Bold);
+        AcceptButton = play;
 
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Padding = new Padding(12) };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -133,7 +147,7 @@ public sealed class MainForm : Form
         root.Controls.Add(left, 0, 1);
         root.Controls.Add(_preview, 1, 1);
         var footer = Column();
-        footer.Controls.Add(Row(apply, reset, forget));
+        footer.Controls.Add(Row(play, apply, reset, forget));
         footer.Controls.Add(_status);
         root.Controls.Add(footer, 0, 2);
         root.SetColumnSpan(footer, 2);
@@ -196,6 +210,18 @@ public sealed class MainForm : Form
         UpdatePreview();
     }
 
+    /// The exe was started again, possibly by a launcher that wants a game run.
+    public void SecondStart(string handOver)
+    {
+        if (File.Exists(handOver))
+        {
+            _request = JsonSerializer.Deserialize<LaunchRequest>(File.ReadAllText(handOver));
+            File.Delete(handOver);
+            LoadGames(_backup.Data.ActiveGame);
+        }
+        ShowWindow();
+    }
+
     private void Quit()
     {
         _quitting = true;
@@ -210,7 +236,17 @@ public sealed class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (!_quitting && e.CloseReason == CloseReason.UserClosing)
+        // Opened by a launcher and no game running: closing ends the launcher's session.
+        if (!_quitting && e.CloseReason == CloseReason.UserClosing && _request is not null && !_running && _child is null)
+        {
+            _quitting = true;
+            _timer.Stop();
+            _suspender.Resume();
+            _tray.Visible = false;
+            _tray.Dispose();
+            Application.ExitThread();
+        }
+        else if (!_quitting && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
             Hide();
@@ -226,10 +262,59 @@ public sealed class MainForm : Form
 
     private void LoadGames(string? select)
     {
+        var games = AllGames();
         _games.Items.Clear();
-        foreach (var game in _settings.AllGames()) _games.Items.Add(game);
-        var index = _games.Items.Cast<Game>().ToList().FindIndex(g => g.Name == select);
+        foreach (var game in games) _games.Items.Add(game);
+        var index = games.FindIndex(g => g.Name == select);
+        // Started for a game by a launcher: prefer one that can run it here.
+        if (_request is not null && (index < 0 || FindRunner(games[index]) is null))
+            index = games.FindIndex(g => Runner.IsPort(g) && FindRunner(g) is not null);
+        if (index < 0) index = games.FindIndex(g => FindRunner(g) is not null);
         _games.SelectedIndex = Math.Max(index, 0);
+    }
+
+    private List<Game> AllGames()
+    {
+        var games = _settings.AllGames();
+        foreach (var game in games) Runner.UseRunnerData(game, FindRunner(game), _launcher);
+        return games;
+    }
+
+    private string? GameExe(Game game)
+    {
+        if (!Runner.IsPort(game)) return null;
+        var candidates = new[]
+        {
+            _request?.GameExe, _settings.GameExe, _launcher.GameExe,
+            Path.GetDirectoryName(game.Exe) is { Length: > 0 } beside ? Path.Combine(beside, Runner.GameProgram) : null,
+        };
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private string? FindRunner(Game game) => Runner.Find(game, GameExe(game), _launcher);
+
+    private void Play()
+    {
+        var game = SelectedGame;
+        var runner = FindRunner(game);
+        var gameExe = GameExe(game);
+        if (runner is null || (Runner.IsPort(game) && gameExe is null))
+        {
+            var what = runner is null
+                ? game.Kind == GameKind.Darner ? "darner.exe" : game.Kind == GameKind.Vodka ? "vodka-continued.exe" : "le programme du jeu"
+                : Runner.GameProgram;
+            ShowStatus($"Introuvable : cliquez « Programme… » et choisissez {what}.");
+            return;
+        }
+        if (!ApplyProfile()) return;
+
+        var console = _changeGame.Checked ? SelectedProfile.Console : _request?.Console ?? SelectedProfile.Console;
+        _child?.Dispose();
+        // Asked before the game opens, so that the Windows prompt does not end up behind it.
+        StartRecorder(game);
+        _child = Process.Start(Runner.StartInfo(game, runner, gameExe, console));
+        ShowStatus($"Jeu lancé : {_backup.Data.ActiveProfile}");
+        Hide();
     }
 
     private void UpdatePreview()
@@ -275,10 +360,19 @@ public sealed class MainForm : Form
     {
         using var dialog = new OpenFileDialog { Title = $"Programme de {SelectedGame.Name}", Filter = "Programmes (*.exe)|*.exe" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        SelectedGame.Exe = dialog.FileName;
-        _settings.Remember(SelectedGame);
+        var game = SelectedGame;
+        if (Runner.IsPort(game) && Path.GetFileName(dialog.FileName).Equals(Runner.GameProgram, StringComparison.OrdinalIgnoreCase))
+        {
+            _settings.GameExe = dialog.FileName;
+            _settings.Save();
+        }
+        else
+        {
+            game.Exe = dialog.FileName;
+            _settings.Remember(game);
+        }
+        LoadGames(game.Name);
         UpdateWatched();
-        UpdatePreview();
     }
 
     private void ChooseSettingsFile()
@@ -291,6 +385,7 @@ public sealed class MainForm : Form
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         game.SettingsFile = dialog.FileName;
+        game.SettingsChosen = true;
         if (game.Kind == GameKind.Other
             && Path.GetFileName(dialog.FileName).Equals("GameUserSettings.ini", StringComparison.OrdinalIgnoreCase))
             game.Kind = GameKind.Unreal;
@@ -298,7 +393,7 @@ public sealed class MainForm : Form
         LoadGames(game.Name);
     }
 
-    private void ApplyProfile()
+    private bool ApplyProfile()
     {
         var (game, profile) = (SelectedGame, SelectedProfile);
         var mustBeClosed = game.ProcessNames.ToList();
@@ -307,7 +402,7 @@ public sealed class MainForm : Form
         if (mustBeClosed.Any(IsRunning))
         {
             ShowStatus("Fermez d'abord le jeu et son lanceur, puis cliquez à nouveau sur Appliquer.");
-            return;
+            return false;
         }
 
         var done = new List<string>();
@@ -323,11 +418,12 @@ public sealed class MainForm : Form
         }
         if (_changeWindows.Checked)
         {
-            WindowsTweaks.Apply(_backup, game.Exe, profile.BoostPower);
+            WindowsTweaks.Apply(_backup, FindRunner(game) ?? game.Exe, profile.BoostPower);
             done.Add("Windows");
         }
         _backup.Data.ActiveGame = game.Name;
         _backup.Data.ActiveProfile = $"{profile.Name} — {game.Name}";
+        _backup.Data.ActiveFps = profile.Fps;
         _backup.Data.Learned = false;
         _backup.Save();
         UpdateWatched();
@@ -336,6 +432,7 @@ public sealed class MainForm : Form
         ShowStatus($"Profil actif : {_backup.Data.ActiveProfile}" +
                    (done.Count > 0 ? $" (modifié : {string.Join(" + ", done)})." : ".") + advice);
         UpdatePreview();
+        return true;
     }
 
     private void Reset()
@@ -359,11 +456,12 @@ public sealed class MainForm : Form
 
     private void UpdateWatched()
     {
-        _watched = _settings.AllGames().Find(g => g.Name == _backup.Data.ActiveGame);
+        _watched = AllGames().Find(g => g.Name == _backup.Data.ActiveGame);
         _samples.Clear();
         _running = false;
         _monitor?.Dispose();
         _monitor = null;
+        _recorder = null;
         _suspender.Resume();
     }
 
@@ -395,6 +493,7 @@ public sealed class MainForm : Form
                 _running = true;
                 _samples.Clear();
                 _suspender.Suspend(_settings.Suspend);
+                if (_recorder is null) StartRecorder(_watched);
                 try { _monitor = new Monitor(); }
                 catch (InvalidOperationException e) { ShowStatus(e.Message); }
                 return;
@@ -409,11 +508,33 @@ public sealed class MainForm : Form
             _monitor = null;
             Learn(_watched);
         }
+
+        if (ids.Count == 0 && _child is { HasExited: true })
+        {
+            if (_child.ExitCode != 0)
+                ShowStatus($"Le jeu s'est arrêté avec le code {_child.ExitCode}. Essayez « Défaut » puis relancez.");
+            _child.Dispose();
+            _child = null;
+            ShowWindow();
+        }
+    }
+
+    private void StartRecorder(Game game)
+    {
+        if (!_settings.MeasureFps || !game.ProcessNames.Any()) return;
+        try { _recorder = FpsRecorder.Start(Settings.Folder, game.ProcessNames); }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            ShowStatus($"FPS non mesurés : {e.Message}");
+        }
     }
 
     private void Learn(Game game)
     {
-        var diagnosis = Diagnosis.Analyze(_samples, _pc);
+        var target = _backup.Data.ActiveFps;
+        var frames = target > 0 ? _recorder?.Finish(target) : null;
+        _recorder = null;
+        var diagnosis = Diagnosis.Analyze(_samples, _pc, frames, target);
         _samples.Clear();
         if (diagnosis is null || _backup.Data.Learned) return;
 

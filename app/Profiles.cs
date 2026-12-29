@@ -7,15 +7,23 @@ public sealed class Tuning
     public int Resolution { get; set; }
     public int Cpu { get; set; }
     public int Texture { get; set; }
+    /// The sharpness that already failed to hold the frame rate is not tried again.
+    public int ResolutionCeiling { get; set; } = 3;
 
     public bool IsEmpty => Resolution == 0 && Cpu == 0 && Texture == 0;
 
-    public Tuning Plus(Tuning other) => new()
+    public Tuning Plus(Tuning other)
     {
-        Resolution = Math.Clamp(Resolution + other.Resolution, -3, 3),
-        Cpu = Math.Clamp(Cpu + other.Cpu, -3, 3),
-        Texture = Math.Clamp(Texture + other.Texture, -3, 3),
-    };
+        var resolution = Math.Clamp(Resolution + other.Resolution, -3, 3);
+        var ceiling = other.Resolution < 0 ? Math.Min(ResolutionCeiling, resolution) : ResolutionCeiling;
+        return new Tuning
+        {
+            Resolution = Math.Min(resolution, ceiling),
+            Cpu = Math.Clamp(Cpu + other.Cpu, -3, 3),
+            Texture = Math.Clamp(Texture + other.Texture, -3, 3),
+            ResolutionCeiling = ceiling,
+        };
+    }
 }
 
 /// A profile computed for one PC and one kind of game. Each frame has a budget: the graphics
@@ -27,7 +35,7 @@ public sealed record Profile(
     int UnrealQuality, bool BoostPower)
 {
     public static readonly string[] Names =
-        { "1. Réflexe", "2. Fluide", "3. Équilibre", "4. Cinéma console", "5. Calme" };
+        { "1. Réflexe", "2. Fluide", "3. Équilibre", "4. Comme la console", "5. Calme" };
 
     private static readonly string[] Hints =
     {
@@ -52,6 +60,9 @@ public sealed record Profile(
 
     private static Profile Build(Hardware pc, GameKind kind, int i, Tuning tuning)
     {
+        var port = kind is GameKind.Vodka or GameKind.Darner;
+        if (port && i == 3) return LikeConsole(pc, tuning);
+
         var fps = i switch
         {
             0 => pc.Hz >= 115 ? 120 : 60,
@@ -62,8 +73,9 @@ public sealed record Profile(
         // How costly each pixel is allowed to be.
         var detail = new[] { 0.6, 0.8, 1.1, 1.4, 0.9 }[i];
 
-        // Pixels a console-class card draws 60 times a second. GTA VI is far heavier than most games.
-        var budget = kind is GameKind.Vodka or GameKind.Darner ? 900_000.0 : 2_000_000.0;
+        // Pixels a console-class card draws 60 times a second. A translated console game costs far
+        // more: Vodka Continued measured 42 FPS from a 960p render on an RTX 4070 SUPER.
+        var budget = port ? 700_000.0 : 2_000_000.0;
         var screen = (double)pc.Width * pc.Height;
         var power = pc.GpuPower;
 
@@ -74,7 +86,7 @@ public sealed record Profile(
         var scale = Math.Sqrt(budget * power * (60.0 / fps) / detail / screen);
         if (i == 4) scale *= 0.85;
         scale = Math.Clamp(scale * Math.Pow(1.15, tuning.Resolution), 1.0 / 3.0, 1.0);
-        var mode = Modes.OrderBy(m => Math.Abs(m.Scale - scale)).First();
+        var mode = Closest(scale);
 
         var world = pc.CpuPower * (fps > 60 ? 0.65 : fps == 60 ? 0.85 : 1.0) * Math.Pow(1.2, tuning.Cpu);
         var draw = Nearest(DrawSteps, world * Math.Min(detail, 1.25) * 100);
@@ -82,7 +94,6 @@ public sealed record Profile(
 
         var coarser = pc.Gpu.VramGb < 6 ? 2 : pc.Gpu.VramGb < 9 ? 1 : 0;
         if (i == 0 && pc.Gpu.VramGb < 11) coarser++;
-        coarser = Math.Clamp(coarser - tuning.Texture, 0, 2);
 
         var richness = power * detail * 60 / fps * Math.Pow(1.25, tuning.Resolution);
         var unreal = richness < 0.35 ? 0 : richness < 0.8 ? 1 : richness < 1.5 ? 2 : 3;
@@ -95,11 +106,41 @@ public sealed record Profile(
             fps,
             draw,
             density,
-            new[] { "full", "1 level down", "2 levels down" }[coarser],
+            Textures(coarser - tuning.Texture),
             power >= 1.6 && pc.Gpu.VramGb >= 9.5 && fps <= 60 && detail >= 1 ? "series-x" : "series-s",
             unreal,
             BoostPower: i != 4);
     }
+
+    /// GTA VI on consoles (Digital Foundry, November 2026): 30 FPS everywhere, rendered at 1440p on
+    /// PS5, PS5 Pro and Series X, and at 720p enlarged to 1080p on Series S.
+    private static Profile LikeConsole(Hardware pc, Tuning tuning)
+    {
+        // The translation to PC costs performance, so matching a console takes a faster card.
+        var height = pc.GpuPower >= 2.0 ? 1440 : pc.GpuPower >= 1.0 ? 1080 : 720;
+        var scale = Math.Clamp((double)height / pc.Height * Math.Pow(1.15, tuning.Resolution), 1.0 / 3.0, 1.0);
+        var world = pc.CpuPower * Math.Pow(1.2, tuning.Cpu);
+        var coarser = pc.Gpu.VramGb < 6 ? 2 : pc.Gpu.VramGb < 9 ? 1 : 0;
+        var seriesX = pc.GpuPower >= 1.0 && pc.Gpu.VramGb >= 9.5;
+
+        return new Profile(
+            Names[3],
+            $"Comme sur {(seriesX ? "PS5 / Series X" : "Series S")} : 30 images par seconde régulières.",
+            pc.IsRtx ? "dlss" : "fsr",
+            Closest(scale).Name,
+            scale,
+            Fps: 30,
+            Nearest(DrawSteps, world * 100),
+            Nearest(DensitySteps, world * 100),
+            Textures(coarser - tuning.Texture),
+            seriesX ? "series-x" : "series-s",
+            UnrealQuality: 3,
+            BoostPower: true);
+    }
+
+    private static (string Name, double Scale) Closest(double scale) => Modes.OrderBy(m => Math.Abs(m.Scale - scale)).First();
+
+    private static string Textures(int coarser) => new[] { "full", "1 level down", "2 levels down" }[Math.Clamp(coarser, 0, 2)];
 
     private static int Nearest(int[] steps, double value) => steps.MinBy(s => Math.Abs(s - value));
 

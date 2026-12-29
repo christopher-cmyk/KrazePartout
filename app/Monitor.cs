@@ -86,7 +86,8 @@ public sealed record Diagnosis(Tuning Change, string Text)
     public const int MinimumSamples = 40;
 
     /// Finds what held the game back. Returns null when it did not run long enough.
-    public static Diagnosis? Analyze(IEnumerable<Sample> samples, Hardware pc)
+    /// With the measured frames, quality only goes down when the target rate is not held.
+    public static Diagnosis? Analyze(IEnumerable<Sample> samples, Hardware pc, FrameStats? frames = null, int target = 0)
     {
         // Menus, loading screens and a minimised game load the card very little.
         var played = samples.Where(s => s.Gpu >= 10).ToList();
@@ -105,31 +106,33 @@ public sealed record Diagnosis(Tuning Change, string Text)
         var ram = Median(played.Select(s => (double)s.RamPercent));
 
         var change = new Tuning();
+        var held = frames?.Holds(target);
+        var measured = frames is null ? "" : $"{frames.Average:0} FPS en moyenne, {frames.Low:0} dans les pires moments (objectif {target}). ";
         string text;
         if (pc.Gpu.VramGb >= 2 && vram >= pc.Gpu.VramGb * 0.92)
         {
             change.Texture = -1;
             text = $"La mémoire vidéo est pleine ({vram:0.0} Go sur {pc.Gpu.VramGb} Go) : textures allégées.";
         }
-        else if (gpu >= 95)
+        else if (held == false && gpu >= 90 || held is null && gpu >= 95)
         {
             change.Resolution = -1;
             text = $"La carte graphique est à fond ({gpu:0} %) : résolution de rendu abaissée.";
         }
-        else if (gpu < 75 && (core >= 90 || cpu >= 85))
+        else if (held == false || held is null && gpu < 75 && (core >= 90 || cpu >= 85))
         {
             change.Cpu = -1;
             text = $"Le processeur freine la carte graphique ({gpu:0} % seulement) : moins de monde et de distance.";
         }
-        else if (gpu < 65)
+        else if (gpu < (held == true ? 70 : 65))
         {
             change.Resolution = 1;
             text = $"La carte graphique a de la marge ({gpu:0} %) : image rendue plus nette.";
         }
         else
-            text = $"Bien réglé : carte graphique à {gpu:0} %, sans saturation.";
+            text = $"Bien réglé : carte graphique à {gpu:0} %.";
 
         if (ram >= 90) text += $" La mémoire vive est presque pleine ({ram:0} %) : fermez des applications.";
-        return new Diagnosis(change, text);
+        return new Diagnosis(change, measured + text);
     }
 }

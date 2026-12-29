@@ -10,4 +10,8 @@
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="ThirdParty\PresentMon.exe" LogicalName="PresentMon.exe" />
+  </ItemGroup>
+
 </Project>

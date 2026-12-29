@@ -12,6 +12,8 @@ public sealed class Game
     public string SettingsFile { get; set; } = "";
     /// Full path of the program, when the player chose it.
     public string Exe { get; set; } = "";
+    /// The player picked the settings file by hand.
+    public bool SettingsChosen { get; set; }
 
     public override string ToString() => Name;
 
@@ -86,6 +88,28 @@ public static class Games
 
 public static class Planner
 {
+    /// Graphics settings of the two ports that no profile sets. Screen, HDR, sound and controls are not here.
+    private static readonly string[] OtherGraphicsKeys = (
+        "upscaler_sharpening upscaler_sharpener ray_reconstruction raw_reflections neural_rendering frame_generation " +
+        "frame_generator reflex anti_lag frame_warp texture_sharpness anisotropic_filtering shadow_smoothing " +
+        "full_reflections scaling_mode taa sync_interval desired_fps graphics_quality_preset directional_shadow_quality " +
+        "global_illumination_quality lighting_quality local_shadow_quality mirror_quality particle_quality " +
+        "reflection_quality subsurface_scatter_quality tessellation texture_quality volumetrics_quality water_quality " +
+        "async_compute_enabled alpha_transmission bvh_quality damage_models_enabled decal_quality " +
+        "decoration_resolution_shift decoration_texture_shift deepsurface_quality " +
+        "directional_screen_space_shadow_quality fur_display_quality grass_lod hair_gpu_memory_budget " +
+        "hair_simulation_quality lod_scale object_detail_distance small_cull_threshold texture_streaming_quality " +
+        "max_tex_upgrades_per_frame texture_upgrades_a_frame manual_mip_bias texture_level_bias pom_quality " +
+        "ped_max_texture_quality people_texture_limit ped_prop_max_texture_quality people_props_texture_limit " +
+        "vehicle_max_texture_quality vehicle_texture_limit weapon_max_texture_quality weapon_texture_limit " +
+        "rt_directional_shadows rt_local_shadows rt_lod_light_shadows rt_dynamic_shadows shadow_alpha_shadow_quality " +
+        "shadow_alpha_tinted_shadows shadow_grass_shadows shadow_long_shadows shadow_particle_shadows " +
+        "shadow_soft_shadows ssro_sample_count transfer_queues_enabled tree_quality tree_tessellation_enabled " +
+        "imposter_quality vehicle_lod_bias vehicle_hd_count volumetrics_lighting_quality " +
+        "volumetrics_raymarch_resolution_unclamped water_lighting_quality water_reflection_res_x " +
+        "water_reflection_res_y water_reflection_ssr water_simulation_quality water_surface_wave_sim_quality " +
+        "water_tessellation_quality world_height_shadow_quality map_msaa vrs_enabled timecycle_quality").Split(' ');
+
     public static List<IniEdit> IniEdits(Game game, Profile p)
     {
         var edits = new List<IniEdit>();
@@ -103,6 +127,17 @@ public static class Planner
                          ("crowd_density", $"{p.DensityPercent}%"), ("traffic_density", $"{p.DensityPercent}%"),
                      })
                 edits.Add(new IniEdit(file, null, key, value));
+            // Evenly spaced frames matter most at console frame rates. Only Vodka has the switch.
+            if (game.Kind == GameKind.Vodka)
+                edits.Add(new IniEdit(file, null, "frame_pacing", p.Fps <= 40 ? "on" : "default"));
+            // Every other graphics choice goes back to the game's own, so that only the profile counts.
+            if (File.Exists(file))
+            {
+                var ini = IniFile.Load(file);
+                edits.AddRange(OtherGraphicsKeys
+                    .Where(key => ini.Get(null, key) is { } value && !value.Equals("default", StringComparison.OrdinalIgnoreCase))
+                    .Select(key => new IniEdit(file, null, key, "default")));
+            }
         }
         else if (game.Kind == GameKind.Unreal && File.Exists(file))
         {

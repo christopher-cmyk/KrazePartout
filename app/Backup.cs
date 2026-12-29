@@ -22,6 +22,7 @@ public sealed class BackupData
     public Guid? PowerOverlay { get; set; }
     public string? ActiveGame { get; set; }
     public string? ActiveProfile { get; set; }
+    public int ActiveFps { get; set; }
     /// A correction was already drawn from the applied profile; the next one needs a new "Appliquer".
     public bool Learned { get; set; }
 }

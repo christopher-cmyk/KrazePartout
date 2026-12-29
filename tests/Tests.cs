@@ -128,6 +128,57 @@ public sealed class Tests : IDisposable
         }
     }
 
+    [Fact]
+    public void The_console_profile_follows_what_GTA_VI_does_on_consoles()
+    {
+        var strong = Profile.For(Pc("NVIDIA GeForce RTX 4080", 16) with { Height = 2160 }, GameKind.Darner)[3];
+        var weak = Profile.For(Pc("NVIDIA GeForce RTX 2060", 6) with { Height = 1080 }, GameKind.Darner)[3];
+
+        // 1440p of a 2160p screen, and 720p of a 1080p screen: both are "quality".
+        Assert.Equal((30, "quality", "series-x"), (strong.Fps, strong.UpscalerMode, strong.Console));
+        Assert.Equal((30, "quality", "series-s"), (weak.Fps, weak.UpscalerMode, weak.Console));
+    }
+
+    [Fact]
+    public void Measured_frames_decide_whether_quality_goes_down()
+    {
+        var header = "Application,SwapChainAddress,MsBetweenPresents";
+        IEnumerable<string> Frames(double ms, int count) => Enumerable.Repeat($"darner.exe,0x1,{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}", count);
+
+        var held = FrameStats.Read(new[] { header }.Concat(Frames(33.3, 3000)).Append("darner.exe,0x2,5").Append("darner.exe,0x1,9000"), 30)!;
+        var missed = FrameStats.Read(new[] { header }.Concat(Frames(45, 2000)), 30)!;
+        Assert.InRange(held.Average, 29.9, 30.1);
+        Assert.True(held.Holds(30));
+        Assert.False(missed.Holds(30));
+        Assert.Null(FrameStats.Read(new[] { header }.Concat(Frames(33, 100)), 30));
+
+        var busy = Enumerable.Repeat(new Sample(97, 50, 40, 4, 60), Diagnosis.MinimumSamples);
+        var pc = Pc("NVIDIA GeForce RTX 2070", 8);
+        // A card at its limit is fine while the target holds.
+        Assert.True(Diagnosis.Analyze(busy, pc, held, 30)!.Change.IsEmpty);
+        Assert.Equal(-1, Diagnosis.Analyze(busy, pc, missed, 30)!.Change.Resolution);
+    }
+
+    [Fact]
+    public void A_sharpness_that_failed_is_not_tried_again() =>
+        Assert.Equal(-1, new Tuning().Plus(new Tuning { Resolution = -1 }).Plus(new Tuning { Resolution = 1 }).Resolution);
+
+    [Fact]
+    public void Other_graphics_settings_go_back_to_default_and_controls_stay()
+    {
+        var file = Write(@"port\settings.ini", "bvh_quality = ultra ; mine\r\nframe_generation = 4x\r\nlanguage = fr\r\nwater_quality = default\r\n");
+        var game = new Game { Kind = GameKind.Darner, SettingsFile = file };
+
+        new Backup(_folder).Apply(Planner.IniEdits(game, Profile.For(Pc("NVIDIA GeForce RTX 2070", 8), GameKind.Darner)[3]));
+
+        var text = File.ReadAllText(file);
+        Assert.Contains("bvh_quality = default ; mine", text);
+        Assert.Contains("frame_generation = default", text);
+        Assert.Contains("language = fr", text);
+        new Backup(_folder).Restore();
+        Assert.Equal("bvh_quality = ultra ; mine\r\nframe_generation = 4x\r\nlanguage = fr\r\nwater_quality = default\r\n", File.ReadAllText(file));
+    }
+
     [Theory]
     [InlineData(99, 50, 4, -1, 0, 0)]   // graphics card at its limit
     [InlineData(55, 98, 4, 0, -1, 0)]   // one processor core at its limit
@@ -159,6 +210,40 @@ public sealed class Tests : IDisposable
 
         Assert.InRange(sample.BusiestCore, 20, 200);
         Assert.InRange(sample.RamPercent, 1, 100);
+    }
+
+    [Fact]
+    public void The_launcher_command_line_is_passed_on_to_the_port()
+    {
+        var request = LaunchRequest.Parse(new[] { "run", @"N:\GTA VI\game_scarlett_master.exe", "--execute", "--console", "series-x" })!;
+        Assert.Equal("series-x", request.Console);
+        Assert.Null(LaunchRequest.Parse(new[] { "--tray" }));
+
+        var game = Write(@"game\game_scarlett_master.exe", "");
+        var darner = Write(@"game\darner.exe", "");
+        var port = new Game { Kind = GameKind.Darner };
+
+        var runner = Runner.Find(port, game, new LauncherPaths("", "", _folder))!;
+        var start = Runner.StartInfo(port, runner, game, "series-s");
+
+        Assert.Equal(darner, start.FileName);
+        Assert.Equal(new[] { "run", game, "--execute", "--console", "series-s" }, start.ArgumentList);
+    }
+
+    [Fact]
+    public void Vodka_from_American_Launcher_keeps_its_saves_beside_it()
+    {
+        var folder = Path.Combine(_folder, "vodka");
+        var exe = Write(@"vodka\vodka-continued.exe", "");
+        Write(@"AmericasLauncher\config.json",
+            System.Text.Json.JsonSerializer.Serialize(new { GameExe = "g.exe", VodkaContinuedDir = folder }));
+        var launcher = LauncherPaths.Read(_folder);
+        var port = new Game { Kind = GameKind.Vodka, SettingsFile = @"C:\elsewhere\data\7952987A\settings.ini" };
+
+        Runner.UseRunnerData(port, Runner.Find(port, null, launcher), launcher);
+
+        Assert.Equal(Path.Combine(folder, "data", "7952987A", "settings.ini"), port.SettingsFile);
+        Assert.Equal(Path.Combine(folder, "data"), Runner.StartInfo(port, exe, "g.exe", "series-s").Environment["LARP_DATA_DIR"]);
     }
 
     [Fact]

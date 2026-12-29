@@ -8,8 +8,11 @@ public sealed class Settings
     public List<Game> Games { get; set; } = new();
     public Dictionary<string, Tuning> Tunings { get; set; } = new();
     public List<string> Suspend { get; set; } = new();
+    /// GTA VI's own program (game_scarlett_master.exe), when the player chose it.
+    public string GameExe { get; set; } = "";
     public bool ChangeGame { get; set; } = true;
     public bool ChangeWindows { get; set; } = true;
+    public bool MeasureFps { get; set; } = true;
 
     public static string Folder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ModeConsole");
@@ -42,7 +45,11 @@ public sealed class Settings
             else
             {
                 if (saved.Exe.Length > 0) found[index].Exe = saved.Exe;
-                if (saved.SettingsFile.Length > 0) found[index].SettingsFile = saved.SettingsFile;
+                if (saved.SettingsFile.Length > 0 && (saved.SettingsChosen || found[index].SettingsFile.Length == 0))
+                {
+                    found[index].SettingsFile = saved.SettingsFile;
+                    found[index].SettingsChosen = saved.SettingsChosen;
+                }
             }
         }
         return found;
