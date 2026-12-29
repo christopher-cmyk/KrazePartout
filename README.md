@@ -18,6 +18,8 @@ Appli Windows 11 qui détecte le PC, propose 5 profils par jeu, les applique, et
 3. **Launch Game** ouvre Mode Console avec le jeu choisi dans le launcher.
 4. Choisissez **Darner** ou **Vodka Continued**, un profil, puis **▶ Appliquer et jouer**.
 
+Si le jeu s'arrête, l'appli affiche son code d'erreur et la fin de son journal (`%LOCALAPPDATA%\ModeConsole\jeu.log`), déjà copiés dans le presse-papiers.
+
 L'appli cherche `darner.exe` / `vodka-continued.exe` dans les dossiers du launcher et à côté du jeu ; sinon, indiquez-le avec **Programme…**. Fermer la fenêtre hors d'une partie termine la session dans le launcher.
 
 Pour publier une nouvelle version, joignez à une release GitHub un fichier `ModeConsole-win-x64.zip` contenant `ModeConsole.exe`.

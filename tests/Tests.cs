@@ -213,21 +213,27 @@ public sealed class Tests : IDisposable
     }
 
     [Fact]
-    public void The_launcher_command_line_is_passed_on_to_the_port()
+    public void The_launcher_command_line_is_passed_on_and_the_game_s_messages_are_kept()
     {
         var request = LaunchRequest.Parse(new[] { "run", @"N:\GTA VI\game_scarlett_master.exe", "--execute", "--console", "series-x" })!;
         Assert.Equal("series-x", request.Console);
         Assert.Null(LaunchRequest.Parse(new[] { "--tray" }));
 
-        var game = Write(@"game\game_scarlett_master.exe", "");
-        var darner = Write(@"game\darner.exe", "");
+        var game = Write(@"game folder\game_scarlett_master.exe", "");
+        var darner = Write(@"game folder\darner.exe", "");
         var port = new Game { Kind = GameKind.Darner };
+        Assert.Equal(darner, Runner.Find(port, game, new LauncherPaths("", "", _folder)));
 
-        var runner = Runner.Find(port, game, new LauncherPaths("", "", _folder))!;
-        var start = Runner.StartInfo(port, runner, game, "series-s");
+        // A stand-in port that says what it was given, complains and fails.
+        var stub = Write(@"game folder\stub.cmd", "@echo %*\r\n@echo broken 1>&2\r\n@exit 3\r\n");
+        var log = Path.Combine(_folder, "jeu.log");
+        using var process = Process.Start(Runner.StartInfo(port, stub, game, "series-s", log))!;
+        Assert.True(process.WaitForExit(30_000));
 
-        Assert.Equal(darner, start.FileName);
-        Assert.Equal(new[] { "run", game, "--execute", "--console", "series-s" }, start.ArgumentList);
+        Assert.Equal(3, process.ExitCode);
+        var written = File.ReadAllText(log);
+        Assert.Contains($"run \"{game}\" --execute --console series-s", written);
+        Assert.Contains("broken", written);
     }
 
     [Fact]
@@ -243,7 +249,7 @@ public sealed class Tests : IDisposable
         Runner.UseRunnerData(port, Runner.Find(port, null, launcher), launcher);
 
         Assert.Equal(Path.Combine(folder, "data", "7952987A", "settings.ini"), port.SettingsFile);
-        Assert.Equal(Path.Combine(folder, "data"), Runner.StartInfo(port, exe, "g.exe", "series-s").Environment["LARP_DATA_DIR"]);
+        Assert.Equal(Path.Combine(folder, "data"), Runner.StartInfo(port, exe, "g.exe", "series-s", "jeu.log").Environment["LARP_DATA_DIR"]);
     }
 
     [Fact]

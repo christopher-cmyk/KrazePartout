@@ -37,6 +37,7 @@ public sealed class MainForm : Form
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
     private LaunchRequest? _request;
     private Process? _child;
+    private DateTime _started;
 
     public MainForm(bool startHidden, LaunchRequest? request)
     {
@@ -206,6 +207,9 @@ public sealed class MainForm : Form
     {
         Show();
         WindowState = FormWindowState.Normal;
+        // Comes in front of the launcher, then behaves like any window again.
+        TopMost = true;
+        TopMost = false;
         Activate();
         UpdatePreview();
     }
@@ -312,7 +316,9 @@ public sealed class MainForm : Form
         _child?.Dispose();
         // Asked before the game opens, so that the Windows prompt does not end up behind it.
         StartRecorder(game);
-        _child = Process.Start(Runner.StartInfo(game, runner, gameExe, console));
+        Directory.CreateDirectory(Settings.Folder);
+        _started = DateTime.UtcNow;
+        _child = Process.Start(Runner.StartInfo(game, runner, gameExe, console, GameLog));
         ShowStatus($"Jeu lancé : {_backup.Data.ActiveProfile}");
         Hide();
     }
@@ -511,12 +517,31 @@ public sealed class MainForm : Form
 
         if (ids.Count == 0 && _child is { HasExited: true })
         {
-            if (_child.ExitCode != 0)
-                ShowStatus($"Le jeu s'est arrêté avec le code {_child.ExitCode}. Essayez « Défaut » puis relancez.");
+            var code = _child.ExitCode;
             _child.Dispose();
             _child = null;
             ShowWindow();
+            // Also show the journal when the game gave up at once without an error code.
+            if (code != 0 || DateTime.UtcNow - _started < TimeSpan.FromMinutes(1.5)) ShowFailure(code);
         }
+    }
+
+    private static string GameLog => Path.Combine(Settings.Folder, "jeu.log");
+
+    private void ShowFailure(int code)
+    {
+        var number = $"0x{code:X8}";
+        var lines = Array.Empty<string>();
+        if (File.Exists(GameLog))
+        {
+            using var reader = new StreamReader(new FileStream(GameLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+            lines = reader.ReadToEnd().Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0).TakeLast(40).ToArray();
+        }
+        var report = $"Le jeu s'est arrêté, code {number}.\r\nJournal complet : {GameLog}\r\n\r\n" +
+                     (lines.Length > 0 ? string.Join("\r\n", lines) : "Le jeu n'a rien écrit.");
+        _preview.Text = report;
+        Clipboard.SetText(report);
+        ShowStatus($"Code {number} : le jeu s'est arrêté. L'erreur est à droite et déjà copiée (Ctrl+V).");
     }
 
     private void StartRecorder(Game game)
